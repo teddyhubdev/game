@@ -60,7 +60,55 @@ getgenv().Options = Library.Options
 local Library_Function = {}
 local TweenService = game:GetService('TweenService')
 local uis = game:GetService("UserInputService")
-local RunService = game:GetService("RunService")
+local function bindSliderDrag(frame, button, track, minValue, maxValue, precise, setValue)
+	local moved, ended, focusLost
+	local function stopDragging()
+		if not moved then return end
+		moved:Disconnect()
+		ended:Disconnect()
+		focusLost:Disconnect()
+		moved, ended, focusLost = nil, nil, nil
+	end
+
+	button.InputBegan:Connect(function(press)
+		local isTouch = press.UserInputType == Enum.UserInputType.Touch
+		if moved or (not isTouch and press.UserInputType ~= Enum.UserInputType.MouseButton1) then return end
+
+		local lastValue
+		local function update(input)
+			local width = track.AbsoluteSize.X
+			if width <= 0 then return end
+			local ratio = math.clamp((input.Position.X - track.AbsolutePosition.X) / width, 0, 1)
+			local value = minValue + (maxValue - minValue) * ratio
+			if ratio > 0 and ratio < 1 then
+				value = precise and math.round(value * 10) / 10 or math.floor(value)
+			end
+			value = math.clamp(value, minValue, maxValue)
+			if value == lastValue then return end
+			lastValue = value
+			pcall(setValue, value)
+		end
+
+		moved = uis.InputChanged:Connect(function(input)
+			if isTouch and input == press or not isTouch and input.UserInputType == Enum.UserInputType.MouseMovement then
+				update(input)
+			end
+		end)
+		ended = uis.InputEnded:Connect(function(input)
+			if isTouch and input == press or not isTouch and input.UserInputType == Enum.UserInputType.MouseButton1 then
+				stopDragging()
+			end
+		end)
+		focusLost = uis.WindowFocusReleased:Connect(stopDragging)
+		update(press)
+	end)
+	frame.Destroying:Connect(stopDragging)
+end
+
+local function setSliderFill(bar, value, minValue, maxValue)
+	local ratio = maxValue > minValue and (value - minValue) / (maxValue - minValue) or 0
+	bar.Size = UDim2.new(ratio, 0, 0, 6)
+end
 
 local function makeDraggable(topBarObject, object)
 	local dragging = nil
@@ -1741,7 +1789,7 @@ function Library.CreateMain(Setting)
 				local Search = Setting.Search or false
 				local Selected = Setting.Selected or false
 				local Slider = Setting.Slider or false
-				local SliderRelease = Setting.SliderRelease or false
+
 				local Default = Setting.Default
 				local Callback = Callback or function() end
 				local IndexTable = Setting.IndexTable
@@ -1892,66 +1940,47 @@ function Library.CreateMain(Setting)
 
 				local isbusy = false
 
-				local found = {}
-
-				local searchtable = {}
-
-				local function edit()
-					for i in pairs(found) do
-						found[i] = nil
-					end
-					for h, l in pairs(ScrollContainer:GetChildren()) do
-						if not l:IsA("UIListLayout") and not l:IsA("UIPadding") and not l:IsA('UIGridLayout') then
-							l.Visible = false
-						end
-					end
-					Dropdowntitle.Text = string.lower(Dropdowntitle.Text)
-				end
-
-				local function SearchDropdown()
-					local Results = {}
-					for i, v in pairs(searchtable) do
-						if string.find(v, Dropdowntitle.Text) then
-							table.insert(found, v)
-						end
-					end
-					for a, b in pairs(ScrollContainer:GetChildren()) do
-						for c, d in pairs(found) do
-							if d == b.Name then
-								b.Visible = true
-							end
-						end
-					end
-				end
-
-				local function clear_object_in_list()
-					for i,v in next, ScrollContainer:GetChildren() do 
-						if v:IsA('Frame') then 
-							v:Destroy()
-						end
-					end
-				end
-
 				local ListNew = List
+				local renderedValues
+				local selectedRows = {}
+				local highlighted = Sel.Value
 
+				local function filterRows()
+					if not Search then return end
+					local query = Dropdowntitle.Text:lower()
+					for _, row in ipairs(ScrollContainer:GetChildren()) do
+						if row:IsA("Frame") then
+							row.Visible = row.Name:find(query, 1, true) ~= nil
+						end
+					end
+				end
+
+				local function styleSelection(value, selected)
+					local rows = selectedRows[value]
+					if not rows then return end
+					for _, row in ipairs(rows) do
+						row.frame.LayoutOrder = selected and 0 or 1
+						row.background.BackgroundTransparency = selected and 0.5 or 1
+						row.background.BackgroundColor3 = selected and cache.UIColor["Dropdown Selected Check Color"]
+							or Color3.fromRGB(255, 255, 255)
+					end
+				end
+
+				local function updateSelection()
+					if highlighted == Sel.Value then return end
+					styleSelection(highlighted, false)
+					highlighted = Sel.Value
+					styleSelection(highlighted, true)
+				end
 
 				local function refreshlist(SortPairs)
 					pairs = SortPairs or pairs
-					clear_object_in_list()
-
-					searchtable = {}
-
-					for i, v in pairs(ListNew) do
-						if Selected then
-							table.insert(searchtable, string.lower(i))
-						elseif Slider then
-							table.insert(searchtable, string.lower(v['Title']))
-						else
-							table.insert(searchtable, string.lower(v))
-						end
+					for _, row in ipairs(ScrollContainer:GetChildren()) do
+						if row:IsA("Frame") then row:Destroy() end
 					end
-
-
+					table.clear(selectedRows)
+					renderedValues = table.clone(ListNew)
+					highlighted = Sel.Value
 
 					if Selected then 
 
@@ -2091,6 +2120,7 @@ function Library.CreateMain(Setting)
 								if Callback then
 									Callback(i,v)
 									ListNew[i] = v
+									renderedValues[i] = v
 								end
 
 
@@ -2109,11 +2139,10 @@ function Library.CreateMain(Setting)
 
 							local TitleText = tostring(v.Title) or ""
 							local minValue = tonumber(v.Min) or 0
-							local maxValue = tonumber(v.Max) or 100
+							local maxValue = math.max(minValue, tonumber(v.Max) or 100)
 							local Precise = v.Precise or false
 							local DefaultValue = tonumber(v.Default) or minValue
 
-							local SizeChia = 365;
 
 							local SliderFrame = Instance.new("Frame")
 							local SliderCorner = Instance.new("UICorner")
@@ -2225,143 +2254,25 @@ function Library.CreateMain(Setting)
 							end)
 
 							local callBackAndSetText = function(val)
-								Sliderbox_2.Text = val
+								Sliderbox_2.Text = tostring(val)
+								setSliderFill(Bar, val, minValue, maxValue)
 								ListNew[i].Default = val
 								Callback(i,v)
 							end
 
 							if DefaultValue then 
 								if DefaultValue <= minValue then DefaultValue = minValue elseif DefaultValue >= maxValue then DefaultValue = maxValue end
-								Bar.Size = UDim2.new(1 - ((maxValue - DefaultValue) / (maxValue - minValue)),0, 0, 6)
 								callBackAndSetText(DefaultValue)
 							end
-							if SliderRelease then
-
-								local dragging = false
-								local dragInput
-								local holdTime = 0 
-								local holdStarted = 0
-
-								-- Function to detect the start of dragging (for both mouse and touch)
-								local function onInputBegan(input)
-									if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-										holdStarted = tick() -- Record the time when holding starts
-
-										-- Listen for release to stop dragging
-										input.Changed:Connect(function()
-											if input.UserInputState == Enum.UserInputState.End then
-												dragging = false
-												holdStarted = 0 -- Reset the hold timer
-											end
-										end)
-									end
+							local function GetSliderValue(value)
+								local number = tonumber(value)
+								if not number or number ~= number then
+									Sliderbox_2.Text = tostring(ListNew[i].Default or minValue)
+									return
 								end
-
-								-- Function to detect when dragging stops
-								local function onInputEnded(input)
-									if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-										dragging = false
-										holdStarted = 0 -- Reset the hold timer
-									end
-								end
-
-								-- Detect input movement (for both mouse and touch)
-								local function onInputChanged(input)
-									if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-										dragInput = input
-									end
-								end
-
-								-- Connect the events
-								SliderButton.InputBegan:Connect(onInputBegan)
-								SliderButton.InputEnded:Connect(onInputEnded)
-								SliderButton.InputChanged:Connect(onInputChanged)
-
-								-- RenderStepped updates the position while dragging
-								RunService.RenderStepped:Connect(function()
-									if holdStarted > 0 and (tick() - holdStarted >= holdTime) and not dragging then
-										dragging = true
-									end
-
-									if dragging and dragInput then
-										local value = Precise and  tonumber(string.format("%.1f",(((tonumber(maxValue) - tonumber(minValue)) / SizeChia) * Bar.AbsoluteSize.X) + tonumber(minValue))) or math.floor((((tonumber(maxValue) - tonumber(minValue)) / SizeChia) * Bar.AbsoluteSize.X) + tonumber(minValue))
-										pcall(function()
-											callBackAndSetText(value)
-										end)
-										Bar.Size = UDim2.new(0, math.clamp(dragInput.Position.X - Bar.AbsolutePosition.X, 0, SizeChia), 0, 6)
-									end
-								end)
-
-							else
-								local dragging = false
-								local dragInput
-								local holdTime = 0 -- Time to hold before dragging is enabled
-								local holdStarted = 0
-
-								-- Function to detect the start of dragging (for both mouse and touch)
-								local function onInputBegan(input)
-									if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-										holdStarted = tick() -- Record the time when holding starts
-
-										-- Listen for release to stop dragging
-										input.Changed:Connect(function()
-											if input.UserInputState == Enum.UserInputState.End then
-												dragging = false
-												holdStarted = 0 -- Reset the hold timer
-											end
-										end)
-									end
-								end
-
-								-- Function to detect when dragging stops
-								local function onInputEnded(input)
-									if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-										dragging = false
-										holdStarted = 0 -- Reset the hold timer
-									end
-								end
-
-								-- Detect input movement (for both mouse and touch)
-								local function onInputChanged(input)
-									if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-										dragInput = input
-									end
-								end
-
-								-- Connect the events
-								SliderButton.InputBegan:Connect(onInputBegan)
-								SliderButton.InputEnded:Connect(onInputEnded)
-								SliderButton.InputChanged:Connect(onInputChanged)
-
-								-- RenderStepped updates the position while dragging
-								RunService.RenderStepped:Connect(function()
-									if holdStarted > 0 and (tick() - holdStarted >= holdTime) and not dragging then
-										dragging = true
-									end
-
-									if dragging and dragInput then
-										local value = Precise and  tonumber(string.format("%.1f",(((tonumber(maxValue) - tonumber(minValue)) / SizeChia) * Bar.AbsoluteSize.X) + tonumber(minValue))) or math.floor((((tonumber(maxValue) - tonumber(minValue)) / SizeChia) * Bar.AbsoluteSize.X) + tonumber(minValue))
-										pcall(function()
-											callBackAndSetText(value)
-										end)
-										Bar.Size = UDim2.new(0, math.clamp(dragInput.Position.X - Bar.AbsolutePosition.X, 0, SizeChia), 0, 6)
-									end
-								end)
+								callBackAndSetText(math.clamp(number, minValue, maxValue))
 							end
-
-							local function GetSliderValue(Value)
-								if tonumber(Value) <= minValue then
-									Bar.Size = UDim2.new(0,(0 * SizeChia), 0, 6)
-									callBackAndSetText(minValue)
-								elseif tonumber(Value) >= maxValue then
-									Bar.Size = UDim2.new(0,(maxValue  /  maxValue * SizeChia), 0, 6)
-									callBackAndSetText(maxValue)
-								else
-									Bar.Size = UDim2.new(1 - ((maxValue - Value) / (maxValue - minValue)),0, 0, 6)
-									callBackAndSetText(Value)
-								end
-							end
-
+							bindSliderDrag(SliderFrame, SliderButton, SliderBar, minValue, maxValue, Precise, GetSliderValue)
 
 							Sliderbox_2.FocusLost:Connect(function()
 								GetSliderValue(Sliderbox_2.Text)
@@ -2481,59 +2392,44 @@ function Library.CreateMain(Setting)
 								end)
 
 								SampleItemButton.MouseButton1Click:Connect(function()
+									Sel.Value = v
+									updateSelection()
 									if Search then
-										Dropdowntitle.PlaceholderText = Title..': '..v or ""
-										Sel.Value= v
-
+										Dropdowntitle.PlaceholderText = Title .. ": " .. v
 									else
-										Dropdowntitle.Text = Title..': '..v or ""
-										Sel.Value= v
+										Dropdowntitle.Text = Title .. ": " .. v
 									end
-
-									TweenService:Create(
-										SampleItemBG,
-										TweenInfo.new(cache.UIColor["Tween Animation 1 Speed"]),{
-											BackgroundColor3 = cache.UIColor["Dropdown Selected Check Color"]
-										}
-									):Play()
-
-									TweenService:Create(
-										SampleItemBG,
-										TweenInfo.new(cache.UIColor["Tween Animation 1 Speed"]),{
-											BackgroundTransparency = .5
-										}
-									):Play()
-									if Callback then 
-										Callback(v)
-									end
-
-									if Search then
-										Dropdowntitle.Text = ""
-									end
-
-									refreshlist()
+									Callback(v)
+									if Search then Dropdowntitle.Text = "" end
 								end)
-
-								if Sel.Value == v then
-									SampleItemBG.BackgroundTransparency = .5;
-									SampleItemBG.BackgroundColor3 = cache.UIColor["Dropdown Selected Check Color"]
-									SampleItem.LayoutOrder = 0
-								end
-
+								selectedRows[v] = selectedRows[v] or {}
+								table.insert(selectedRows[v], {frame = SampleItem, background = SampleItemBG})
 							end
-
 						end
-
-
+						styleSelection(Sel.Value, true)
 					end
 
-				end	
+					filterRows()
+				end
+
+				local function ensureRows()
+					if renderedValues then
+						local unchanged = true
+						for key, value in next, ListNew do
+							if renderedValues[key] ~= value then unchanged = false break end
+						end
+						if unchanged then
+							for key in next, renderedValues do
+								if ListNew[key] == nil then unchanged = false break end
+							end
+						end
+						if unchanged then return end
+					end
+					refreshlist()
+				end
 
 				if Search then
-					Dropdowntitle.Changed:Connect(function()
-						edit()
-						SearchDropdown()
-					end)
+					Dropdowntitle:GetPropertyChangedSignal("Text"):Connect(filterRows)
 				end
 
 				if typeof(Default) ~= 'table' then
@@ -2555,8 +2451,8 @@ function Library.CreateMain(Setting)
 				end
 
 				DropdownButton.MouseButton1Click:Connect(function()
-					refreshlist()
 					isbusy = not isbusy
+					if isbusy then ensureRows() end
 					local listsize = isbusy and UDim2.new(1, 0,0, 170) or UDim2.new(1, 0,0, 0)
 					local mainsize = isbusy and UDim2.new(1, 0,0, 200) or UDim2.new(1, 0,0, 25)
 					local DropCRotation = isbusy and 90 or 0
@@ -2594,8 +2490,8 @@ function Library.CreateMain(Setting)
 					TweenService:Create(DropdownFrame,TweenInfo.new(cache.UIColor["Tween Animation 2 Speed"]),{Size = mainsize}):Play()
 					TweenService:Create(ImgDrop,TweenInfo.new(cache.UIColor["Tween Animation 2 Speed"]),{Rotation = DropCRotation}):Play()
 
-					ListNew = {}
 					ListNew = List
+					if Search then Dropdowntitle.Text = "" end
 					refreshlist()
 					if Search then
 						Dropdowntitle.PlaceholderText = Title..': '
@@ -2625,6 +2521,7 @@ function Library.CreateMain(Setting)
 				function dropdownFunction.SetValue(val)
 					if not Selected then
 						Sel.Value = tostring(val)
+						updateSelection()
 						if Search then
 							Dropdowntitle.PlaceholderText = Title .. ": " .. tostring(val)
 						else
@@ -2938,13 +2835,12 @@ function Library.CreateMain(Setting)
 
 				local TitleText = tostring(Setting.Title) or ""
 				local minValue = tonumber(Setting.Min) or 0
-				local maxValue = tonumber(Setting.Max) or 100
+				local maxValue = math.max(minValue, tonumber(Setting.Max) or 100)
 				local Precise = Setting.Precise or false
 				local DefaultValue = tonumber(Setting.Default) or 0
 
 				local Callback = Callback or function() end
 
-				local SizeChia = 400;
 
 				local Callback = Callback or function() end
 
@@ -3058,89 +2954,28 @@ function Library.CreateMain(Setting)
 					TweenService:Create(Bar,TweenInfo.new(cache.UIColor["Tween Animation 2 Speed"]),{BackgroundColor3 = cache.UIColor["Slider Line Color"]}):Play()
 				end)
 
+				local currentValue = DefaultValue
 				local callBackAndSetText = function(val)
-					Sliderbox_2.Text = val
+					currentValue = val
+					Sliderbox_2.Text = tostring(val)
+					setSliderFill(Bar, val, minValue, maxValue)
 					Callback(tonumber(val))
 				end
 
 				if DefaultValue then 
 					if DefaultValue <= minValue then DefaultValue = minValue elseif DefaultValue >= maxValue then DefaultValue = maxValue end
-					Bar.Size = UDim2.new(1 - ((maxValue - DefaultValue) / (maxValue - minValue)),0, 0, 6)
 					callBackAndSetText(DefaultValue)
 				end
 
-				local dragging = false
-				local dragInput
-				local holdTime = 0 -- Time to hold before dragging is enabled
-				local holdStarted = 0
-
-				-- Function to detect the start of dragging (for both mouse and touch)
-				local function onInputBegan(input)
-					if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-						holdStarted = tick() -- Record the time when holding starts
-
-						-- Listen for release to stop dragging
-						input.Changed:Connect(function()
-							if input.UserInputState == Enum.UserInputState.End then
-								dragging = false
-								holdStarted = 0 -- Reset the hold timer
-							end
-						end)
+				local function GetSliderValue(value)
+					local number = tonumber(value)
+					if not number or number ~= number then
+						Sliderbox_2.Text = tostring(currentValue)
+						return
 					end
+					callBackAndSetText(math.clamp(number, minValue, maxValue))
 				end
-
-				-- Function to detect when dragging stops
-				local function onInputEnded(input)
-					if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-						dragging = false
-						holdStarted = 0 -- Reset the hold timer
-					end
-				end
-
-				-- Detect input movement (for both mouse and touch)
-				local function onInputChanged(input)
-					if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-						dragInput = input
-					end
-				end
-
-				-- Connect the events
-				SliderButton.InputBegan:Connect(onInputBegan)
-				SliderButton.InputEnded:Connect(onInputEnded)
-				SliderButton.InputChanged:Connect(onInputChanged)
-
-				-- RenderStepped updates the position while dragging
-				RunService.RenderStepped:Connect(function()
-					if holdStarted > 0 and (tick() - holdStarted >= holdTime) and not dragging then
-						dragging = true
-					end
-
-					if dragging and dragInput then
-						local value = Precise and  tonumber(string.format("%.1f",(((tonumber(maxValue) - tonumber(minValue)) / SizeChia) * Bar.AbsoluteSize.X) + tonumber(minValue))) or math.floor((((tonumber(maxValue) - tonumber(minValue)) / SizeChia) * Bar.AbsoluteSize.X) + tonumber(minValue))
-						pcall(function()
-							callBackAndSetText(value)
-						end)
-						Bar.Size = UDim2.new(0, math.clamp(dragInput.Position.X - Bar.AbsolutePosition.X, 0, SizeChia), 0, 6)
-					end
-				end)
-
-
-				local function GetSliderValue(Value)
-
-					if tonumber(Value) <= minValue then
-						Bar.Size = UDim2.new(0,(0 * SizeChia), 0, 6)
-						callBackAndSetText(minValue)
-
-					elseif tonumber(Value) >= maxValue then
-						Bar.Size = UDim2.new(0,(maxValue  /  maxValue * SizeChia), 0, 6)
-						callBackAndSetText(maxValue)
-					else
-						Bar.Size = UDim2.new(1 - ((maxValue - Value) / (maxValue - minValue)),0, 0, 6)
-						callBackAndSetText(Value)
-					end
-
-				end
-
+				bindSliderDrag(SliderFrame, SliderButton, SliderBar, minValue, maxValue, Precise, GetSliderValue)
 
 				Sliderbox_2.FocusLost:Connect(function()
 					GetSliderValue(Sliderbox_2.Text)
