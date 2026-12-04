@@ -655,6 +655,41 @@ function Library.CreateMain(Setting)
 	UIPage.EasingStyle = Enum.EasingStyle.Quart
 	UIPage.Padding = UDim.new(0, 10)
 	UIPage.TweenTime = cache.UIColor["Tween Animation 1 Speed"]
+    UIPage.ScrollWheelInputEnabled = false
+    UIPage.TouchInputEnabled = false
+    UIPage.GamepadInputEnabled = false
+
+    local selectedPage
+    local function selectPage(page, restore)
+        if not page or page.Parent ~= MainPage then return end
+        selectedPage = page
+        local originalTweenTime = UIPage.TweenTime
+        if restore then
+            UIPage.TweenTime = 0
+            -- Force layout to recalculate even when CurrentPage already equals the selected tab.
+            for _, other in ipairs(MainPage:GetChildren()) do
+                if other:IsA("GuiObject") and other ~= page then
+                    local visible = other.Visible
+                    other.Visible = true
+                    UIPage:JumpTo(other)
+                    other.Visible = visible
+                    break
+                end
+            end
+        end
+        page.Visible = true
+        UIPage:JumpTo(page)
+        UIPage.TweenTime = originalTweenTime
+    end
+    game:GetService("Players").LocalPlayer.CharacterAdded:Connect(function()
+        task.defer(function()
+            if not MainPage.Parent then return end
+            RunService.RenderStepped:Once(function()
+                if MainPage.Parent then selectPage(selectedPage or UIPage.CurrentPage, true) end
+            end)
+        end)
+    end)
+
 
 	UIListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
 		ControlList.CanvasSize = UDim2.new(0, 0, 0, UIListLayout.AbsoluteContentSize.Y + 5)
@@ -962,9 +997,10 @@ function Library.CreateMain(Setting)
 		end
 
 		PageButton.MouseButton1Click:Connect(function()
-			if tostring(UIPage.CurrentPage) == PageContainer.Name then 
-				return
-			end
+            if UIPage.CurrentPage == PageContainer then
+                selectPage(PageContainer, true)
+                return
+            end
 
 			for i,v in pairs(MainPage:GetChildren()) do
 				if not (v:IsA('UIPageLayout')) and not (v:IsA('UICorner')) then
@@ -973,7 +1009,7 @@ function Library.CreateMain(Setting)
 			end
 
 			PageContainer.Visible = true 
-			UIPage:JumpTo(PageContainer)
+			selectPage(PageContainer, false)
 
 			for i,v in next, ControlList:GetChildren() do
 				if not (v:IsA('UIListLayout')) then
@@ -3136,7 +3172,7 @@ function Library.CreateMain(Setting)
 		for _, page in ipairs(MainPage:GetChildren()) do
 			if page:IsA("GuiObject") then page.Visible = query == "" or matches[page] == true end
 		end
-		if query ~= "" and firstPage and not matches[UIPage.CurrentPage] then UIPage:JumpTo(firstPage) end
+		if query ~= "" and firstPage and not matches[UIPage.CurrentPage] then selectPage(firstPage, false) end
 	end)
 	return Main_Function
 end
